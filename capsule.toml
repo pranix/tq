@@ -1,0 +1,16 @@
+[capsule]
+name        = "tq"
+version     = "0.1.0"
+description = "Print a value from a TOML file by dotted path (zero capabilities beyond fs.read): scalars bare, tables as key = value lines, arrays one element per line."
+entry       = "src/tq.crush"
+language    = "crush"
+category    = "cli"
+
+[capabilities]
+required = ["fs.exists", "fs.read"]
+optional = []
+
+[[dependencies]]
+name = "toml"
+git  = "https://github.com/nixpt/toml-crush"
+tag  = "v0.1.0"

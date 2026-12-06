@@ -1,0 +1,122 @@
+import tq { tq_query, tq_render }
+import crush_test { suite_new, suite_test, suite_covers, suite_run, assert_eq, assert_true }
+
+// Test-local helpers.
+fn assert_list_eq(actual, expected, msg) {
+    assert_eq(len(actual), len(expected), msg + " (length)")
+    let i = 0
+    while i < len(expected) {
+        assert_eq(actual[i], expected[i], msg + " (item)")
+        i = i + 1
+    }
+    return 0
+}
+
+fn list_contains(lines, want, msg) {
+    let i = 0
+    while i < len(lines) {
+        if lines[i] == want {
+            return 0
+        }
+        i = i + 1
+    }
+    assert_true(false, msg + " (missing line: " + want + ")")
+    return 0
+}
+
+fn sample_doc() {
+    let nl = str.chr(10)
+    return "[capsule]" + nl + "name = 'demo'" + nl + "version = '0.1.0'" + nl + "count = 3" + nl + "ratio = 1.5" + nl + "flag = true" + nl + "tags = ['a', 'b']" + nl + "[capsule.meta]" + nl + "owner = 'nix'" + nl + "[[versions]]" + nl + "version = '0.1.0'" + nl + "tag = 'v0.1.0'" + nl + "[[versions]]" + nl + "version = '0.2.0'" + nl + "tag = 'v0.2.0'" + nl
+}
+
+fn flat_doc() {
+    let nl = str.chr(10)
+    return "[capsule]" + nl + "name = 'demo'" + nl + "version = '0.1.0'" + nl + "count = 3" + nl
+}
+
+fn main() {
+    let s = suite_new("tq.crush", "tests/test_tq.crush")
+    suite_covers(s, "tq_query")
+    suite_covers(s, "tq_render")
+
+    suite_test(s, "query: scalar string", || {
+        let r = tq_query(sample_doc(), "capsule.version")
+        assert_true(r.ok, "version lookup ok")
+        assert_eq(r.value, "0.1.0", "version value")
+    })
+
+    suite_test(s, "query: scalar int, float, bool", || {
+        let c = tq_query(sample_doc(), "capsule.count")
+        assert_true(c.ok, "count lookup ok")
+        assert_eq(c.value, 3, "count value")
+        let f = tq_query(sample_doc(), "capsule.ratio")
+        assert_true(f.ok, "ratio lookup ok")
+        assert_eq(f.value, 1.5, "ratio value")
+        let b = tq_query(sample_doc(), "capsule.flag")
+        assert_true(b.ok, "flag lookup ok")
+        assert_eq(b.value, true, "flag value")
+    })
+
+    suite_test(s, "query: nested table", || {
+        let r = tq_query(sample_doc(), "capsule.meta")
+        assert_true(r.ok, "meta lookup ok")
+        assert_eq(conv.type_of(r.value), "map", "meta is a map")
+        assert_list_eq(tq_render(r.value), ['owner = "nix"'], "meta renders as key = value")
+    })
+
+    suite_test(s, "query: array of scalars", || {
+        let r = tq_query(sample_doc(), "capsule.tags")
+        assert_true(r.ok, "tags lookup ok")
+        assert_eq(conv.type_of(r.value), "array", "tags is an array")
+        assert_list_eq(tq_render(r.value), ["a", "b"], "tags render one per line")
+    })
+
+    suite_test(s, "query: array of tables", || {
+        let r = tq_query(sample_doc(), "versions")
+        assert_true(r.ok, "versions lookup ok")
+        assert_eq(conv.type_of(r.value), "array", "versions is an array")
+        let lines = tq_render(r.value)
+        assert_eq(len(lines), 4, "versions render four lines")
+        list_contains(lines, 'version = "0.1.0"', "first version present")
+        list_contains(lines, 'tag = "v0.1.0"', "first tag present")
+        list_contains(lines, 'version = "0.2.0"', "second version present")
+        list_contains(lines, 'tag = "v0.2.0"', "second tag present")
+    })
+
+    suite_test(s, "query: missing key is an error", || {
+        let r = tq_query(sample_doc(), "capsule.nope")
+        assert_true(r.ok == false, "missing key not ok")
+        assert_eq(r.error, "missing key: capsule.nope", "missing key message")
+    })
+
+    suite_test(s, "query: array index is not a path", || {
+        let r = tq_query(sample_doc(), "versions.0.version")
+        assert_true(r.ok == false, "numeric segment not ok")
+    })
+
+    suite_test(s, "query: invalid TOML is an error", || {
+        let r = tq_query("[capsule" + str.chr(10) + "name = ", "")
+        assert_true(r.ok == false, "invalid TOML not ok")
+    })
+
+    suite_test(s, "query: empty path returns the whole document", || {
+        let r = tq_query(sample_doc(), "")
+        assert_true(r.ok, "whole doc ok")
+        assert_eq(conv.type_of(r.value), "map", "whole doc is a map")
+    })
+
+    suite_test(s, "render: scalars", || {
+        assert_list_eq(tq_render("hi"), ["hi"], "string renders bare")
+        assert_list_eq(tq_render(3), ["3"], "int renders via to_str")
+        assert_list_eq(tq_render(true), ["true"], "bool renders via to_str")
+        assert_list_eq(tq_render(1.5), ["1.5"], "float renders via to_str")
+    })
+
+    suite_test(s, "render: flat table in document order", || {
+        let r = tq_query(flat_doc(), "capsule")
+        assert_true(r.ok, "flat capsule ok")
+        assert_list_eq(tq_render(r.value), ['name = "demo"', 'version = "0.1.0"', "count = 3"], "flat table lines")
+    })
+
+    suite_run(s, "tq", "")
+}

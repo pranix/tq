@@ -1,0 +1,144 @@
+// tq.crush — print a value from a TOML file by dotted path.
+//
+// Usage:
+//   tq <file.toml> [dotted.path]
+//   tq capsule.toml capsule.version   print one value: 0.1.0
+//   tq capsule.toml capsule           print a table as key = value lines
+//   tq capsule.toml                   print the whole document
+//   tq --help                         this message
+//
+// Behavior: the path is table keys only (no array indexing —
+// `versions.0.version` is a missing key, not the first element).
+// Scalars print bare (strings as-is, numbers and bools via
+// conv.to_str). Tables print via toml_stringify (key = value lines,
+// [section] headers for nested tables). Arrays print one element per
+// line (scalars bare, tables via toml_stringify). Missing file,
+// invalid TOML, or missing key prints `tq: error: ...` and exits 1 —
+// loud failure, never silent, never a partial answer.
+//
+// Capabilities needed (see `crush-run caps`):
+//   --fs: fs.exists, fs.read
+//   io.print is ambient. No network, no other grants.
+// Note: errors print to stdout (0.13.0 has no stderr print); the
+// non-zero exit is what marks a failure.
+
+import toml { toml_parse, toml_get, toml_stringify }
+
+// Split text into lines, dropping trailing empty lines (str.split
+// keeps a trailing "" when the text ends with a newline).
+fn trim_to_last_nonempty(parts) {
+    let n = len(parts)
+    while n > 0 {
+        if parts[n - 1] != "" {
+            return n
+        }
+        n = n - 1
+    }
+    return 0
+}
+
+fn split_lines(text) {
+    let parts = str.split(text, str.chr(10))
+    let n = trim_to_last_nonempty(parts)
+    let out = []
+    let i = 0
+    while i < n {
+        out.push(parts[i])
+        i = i + 1
+    }
+    return out
+}
+
+// Parse TOML text and look up a dotted path ("" = the whole document).
+// Returns {ok, value, error} in the toml lib's shape.
+pub fn tq_query(text, path) {
+    let res = toml_parse(text)
+    if res.ok == false {
+        return res
+    }
+    if path == "" {
+        return res
+    }
+    return toml_get(res.value, path)
+}
+
+// Render a looked-up value to output lines.
+pub fn tq_render(value) {
+    let t = conv.type_of(value)
+    if t == "map" {
+        return split_lines(toml_stringify(value))
+    }
+    if t == "array" {
+        let out = []
+        let i = 0
+        while i < len(value) {
+            let lines = tq_render(value[i])
+            let j = 0
+            while j < len(lines) {
+                out.push(lines[j])
+                j = j + 1
+            }
+            i = i + 1
+        }
+        return out
+    }
+    let lines = []
+    lines.push(conv.to_str(value))
+    return lines
+}
+
+fn print_usage() {
+    io.print("usage: tq <file.toml> [dotted.path]")
+    io.print("  tq capsule.toml capsule.version   print one value")
+    io.print("  tq capsule.toml capsule           print a table as key = value lines")
+    io.print("  tq capsule.toml                   print the whole document")
+    io.print("  tq --help                         this message")
+    return 0
+}
+
+fn main() {
+    let args = sys.args()
+    if len(args) == 0 {
+        io.print("tq: error: missing <file.toml>")
+        print_usage()
+        sys.exit(1)
+    }
+    if args[0] == "--help" {
+        print_usage()
+        sys.exit(0)
+    }
+    if str.starts_with(args[0], "-") {
+        io.print("tq: error: unknown option: " + args[0])
+        print_usage()
+        sys.exit(1)
+    }
+    if len(args) > 2 {
+        io.print("tq: error: too many arguments")
+        print_usage()
+        sys.exit(1)
+    }
+    let file = args[0]
+    let path = ""
+    if len(args) == 2 {
+        path = args[1]
+    }
+    // Note: fs.exists returns 1/0 (int), not a bool — `== false`
+    // never matches it. Use `!` for the existence guard.
+    if !fs.exists(file) {
+        io.print("tq: error: no such file: " + file)
+        sys.exit(1)
+    }
+    let text = fs.read(file)
+    let res = tq_query(text, path)
+    if res.ok == false {
+        io.print("tq: error: " + res.error)
+        sys.exit(1)
+    }
+    let lines = tq_render(res.value)
+    let i = 0
+    while i < len(lines) {
+        io.print(lines[i])
+        i = i + 1
+    }
+    return 0
+}
